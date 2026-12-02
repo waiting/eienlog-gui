@@ -153,6 +153,7 @@ public:
         wutWantNone, //!< 无目的单纯唤醒
         wutWantStop, //!< 欲要停止，唤醒
         wutWantUpdate, //!< 欲要更新IO事件，唤醒以更新事件监听
+        wutWantRemoveSock, //!< 欲要移除Socket的IO事件，配合_wantRemoveSocks使用
     };
     struct IoVecStruct
     {
@@ -193,11 +194,15 @@ private:
     std::vector<IoCtx *> _preIoCtxs; //!< 预投递的IoCtxs
     winux::Mutex _mtxPreIoCtxs; //!< 互斥量，保护PreIoCtxs数据
 
+    std::vector<SocketSharedPtr> _wantRemoveSocks; //!< 要移除全部IO的sockets
+    winux::Mutex _mtxWantRemoveSocks; //!< 互斥量，保护`_wantRemoveSocks`
+
     IoVecMap _ioVecMap; //!< IoCtx vector的映射
 
     Epoll _epoll; //!< epoll实例
 
-    winux::SimpleHandle<int> _wakeUpEventFd; // 唤醒epoll.wait()的eventfd
+    eiennet::ip::udp::Socket _sockWakeUp; //!< UDP套接字，用于发送唤醒poll()信号
+    winux::ushort _portSockWakeUp; //!< 唤醒信号套接字端口
 
     size_t _sockIoCount; // 套接字IO数
     size_t _timerIoCount; // 定时器IO数

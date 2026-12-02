@@ -226,12 +226,17 @@ void _EpollWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData 
 
 
 // class IoEventsData -------------------------------------------------------------------------
-IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _epoll(128), _sockIoCount(0), _timerIoCount(0)
+IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _mtxWantRemoveSocks(true), _epoll(128), _portSockWakeUp(0), _sockIoCount(0), _timerIoCount(0)
 {
-    // 创建wake up eventfd
-    this->_wakeUpEventFd.attachNew( eventfd( 0, 0 ), -1, close );
-    // 监听wake up event
-    this->_epoll.add( this->_wakeUpEventFd.get(), EPOLLIN );
+    if ( _sockWakeUp.bind( eiennet::ip::EndPoint( "", 0 ) ) )
+    {
+        eiennet::ip::EndPoint ep;
+        _sockWakeUp.getBoundEp(&ep);
+        _portSockWakeUp = ep.getPort();
+
+        // 监听wake up事件
+        this->_epoll.add( this->_sockWakeUp.get(), EPOLLIN );
+    }
 }
 
 void IoEventsData::_handleIoCtxsPost()
@@ -248,10 +253,37 @@ void IoEventsData::_handleIoCtxsPost()
 void IoEventsData::_handleIoCtxsCallback( int rc )
 {
     this->_epoll.traverseEvents( [this] ( int fd, uint32_t events, void * data ) {
-        if ( fd == this->_wakeUpEventFd.get() ) // 处理wake up事件
+        if ( fd == this->_sockWakeUp.get() ) // 处理wake up事件
         {
-            eventfd_t value;
-            eventfd_read( this->_wakeUpEventFd.get(), &value );
+            eiennet::ip::EndPoint ep;
+            auto wutData = this->_sockWakeUp.recvFrom( &ep, sizeof(winux::ushort) * 16 );
+            size_t n = wutData.size() / sizeof(winux::ushort);
+            for ( size_t i = 0; i < n; i++ )
+            {
+                auto wut = *wutData.getAt<winux::ushort>(i);
+                switch ( wut )
+                {
+                case wutWantRemoveSock:
+                    {
+                        winux::ScopeGuard guard(this->_mtxWantRemoveSocks);
+                        for ( auto & sock : this->_wantRemoveSocks )
+                        {
+                            auto itVecStruct = this->_ioVecMap.find( sock->get() );
+                            if ( itVecStruct != this->_ioVecMap.end() )
+                            {
+                                for ( auto * ioCtx : itVecStruct->second.ctxs )
+                                {
+                                    _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
+                                    ioCtx->cancel(cancelRemove);
+                                    ioCtx->changeState(stateCancel);
+                                }
+                            }
+                        }
+                        this->_wantRemoveSocks.clear();
+                    }
+                    break;
+                }
+            }
         }
         else // 处理IO事件
         {
@@ -923,7 +955,8 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
 
 void IoEventsData::wakeUpTrigger( WakeUpType type )
 {
-    eventfd_write( this->_wakeUpEventFd.get(), (eventfd_t)type );
+    winux::ushort t = (winux::ushort)type;
+    this->_sockWakeUp.sendTo( eiennet::ip::EndPoint( "127.0.0.1", this->_portSockWakeUp ), &t, sizeof(t) );
 }
 
 void IoEventsData::prePost( IoCtx * ioCtx )
@@ -1334,18 +1367,11 @@ void IoService::timerTrigger( io::IoTimerCtx * timerCtx )
 
 void IoService::removeSock( SocketSharedPtr sock )
 {
+    if ( !sock ) return;
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
-    auto & ioVecMap = ioEvents._ioVecMap;
-    auto itVecStruct = ioVecMap.find( sock->get() );
-    if ( itVecStruct != ioVecMap.end() )
-    {
-        for ( auto * ioCtx : itVecStruct->second.ctxs )
-        {
-            _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
-            ioCtx->cancel(cancelRemove);
-            ioCtx->changeState(stateCancel);
-        }
-    }
+    winux::ScopeGuard guard(ioEvents._mtxWantRemoveSocks);
+    ioEvents._wantRemoveSocks.push_back(sock);
+    ioEvents.wakeUpTrigger(IoEventsData::wutWantRemoveSock);
 }
 
 bool IoService::associate( SocketSharedPtr sock, io::IoServiceThread * th )

@@ -232,30 +232,30 @@ protected:
 /** \brief 定时器IO场景 */
 struct IoTimerCtx : IoCtx, io::IoTimerCtx, winux::EnableStaticNew<IoTimerCtx>
 {
-    eiennet::ip::udp::Socket _sockSignal; //!< UDP套接字，用于发送定时信号的管道
-    winux::ushort _portSockSignal; //!< 信号套接字端口
+    //eiennet::ip::udp::Socket _sockSignal; //!< UDP套接字，用于发送定时信号的管道
+    //winux::ushort _portSockSignal; //!< 信号套接字端口
 
-    WSABUF wsabuf;
-    winux::uint64 data;
-    size_t hadBytes;
-    eiennet::ip::EndPoint epFrom;
+    //WSABUF wsabuf;
+    //winux::uint64 data;
+    //size_t hadBytes;
+    //eiennet::ip::EndPoint epFrom;
 
     virtual bool cancel( CancelType cancelType ) override { return io::IoTimerCtx::cancel(cancelType); }
 
 protected:
     IoTimerCtx()
     {
-        _portSockSignal = 0;
-        if ( _sockSignal.bind( eiennet::ip::EndPoint( "", 0 ) ) )
-        {
-            eiennet::ip::EndPoint ep;
-            _sockSignal.getBoundEp(&ep);
-            _portSockSignal = ep.getPort();
-        }
+        //_portSockSignal = 0;
+        //if ( _sockSignal.bind( eiennet::ip::EndPoint( "", 0 ) ) )
+        //{
+        //    eiennet::ip::EndPoint ep;
+        //    _sockSignal.getBoundEp(&ep);
+        //    _portSockSignal = ep.getPort();
+        //}
 
-        ZeroMemory( &this->wsabuf, sizeof(WSABUF) );
-        this->data = 0;
-        this->hadBytes = 0;
+        //ZeroMemory( &this->wsabuf, sizeof(WSABUF) );
+        //this->data = 0;
+        //this->hadBytes = 0;
     }
     virtual ~IoTimerCtx() { }
 
@@ -275,6 +275,7 @@ public:
         wutWantNone, //!< 无目的单纯唤醒
         wutWantStop, //!< 欲要停止，唤醒
         wutWantUpdate, //!< 欲要更新IO事件，唤醒以更新事件监听
+        wutWantRemoveSock, //!< 欲要移除Socket的IO事件，配合_wantRemoveSocks使用
     };
     struct IoVecStruct
     {
@@ -311,6 +312,9 @@ private:
 
     std::vector<IoCtx *> _preIoCtxs; //!< 预投递的IoCtx
     winux::Mutex _mtxPreIoCtxs; //!< 互斥量，保护PreIoCtxs数据
+
+    std::vector<SocketSharedPtr> _wantRemoveSocks; //!< 要移除全部IO的sockets
+    winux::Mutex _mtxWantRemoveSocks; //!< 互斥量，保护`_wantRemoveSocks`
 
     IoVecMap _ioVecMap; //!< 监听IO事件数据结构
 

@@ -638,13 +638,31 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                 }
             }
         }
-        //else // ol == nullptr
-        //{
-        //    if ( bytesTransferred == 0 && key == 0 && ol == nullptr ) // 是退出信号
-        //    {
-        //        break;
-        //    }
-        //}
+        else // ol == nullptr
+        {
+            switch ( (IoEventsData::WakeUpType)key ) // 是退出信号
+            {
+            case IoEventsData::wutWantRemoveSock:
+                {
+                    winux::ScopeGuard guard(ioEvents._mtxWantRemoveSocks);
+                    for ( auto & sock : ioEvents._wantRemoveSocks )
+                    {
+                        auto itVecStruct = ioEvents._ioVecMap.find( sock->get() );
+                        if ( itVecStruct != ioEvents._ioVecMap.end() )
+                        {
+                            for ( auto * ioCtx : itVecStruct->second.ctxs )
+                            {
+                                _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
+                                ioCtx->cancel(cancelRemove);
+                                //ioCtx->changeState(stateCancel);
+                            }
+                        }
+                    }
+                    ioEvents._wantRemoveSocks.clear();
+                }
+                break;
+            }
+        }
 
         ioEvents._handleIoCtxsTimeoutAndDelete();;
     }
@@ -654,7 +672,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
 }
 
 // class IoEventsData -------------------------------------------------------------------------
-IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _sockIoCount(0), _timerIoCount(0)
+IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _mtxWantRemoveSocks(true), _sockIoCount(0), _timerIoCount(0)
 {
     // 初始化IOCP函数
     this->_iocp.initFuncs();
@@ -1584,20 +1602,11 @@ void IoService::timerTrigger( io::IoTimerCtx * timerCtx )
 
 void IoService::removeSock( SocketSharedPtr sock )
 {
+    if ( !sock ) return;
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
-    auto & ioVecMap = ioEvents._ioVecMap;
-    auto itVecStruct = ioVecMap.find( sock->get() );
-    if ( itVecStruct != ioVecMap.end() )
-    {
-        for ( auto it = itVecStruct->second.ctxs.begin(); it != itVecStruct->second.ctxs.end(); it++ )
-        {
-            auto * ioCtx = *it;
-            auto * ctx = dynamic_cast<IoSocketCtx *>(ioCtx);
-            _IoSocketCtxClearTimerCtx(ctx);
-            ioCtx->cancel(cancelRemove);
-            //ioCtx->changeState(stateCancel);
-        }
-    }
+    winux::ScopeGuard guard(ioEvents._mtxWantRemoveSocks);
+    ioEvents._wantRemoveSocks.push_back(sock);
+    ioEvents.wakeUpTrigger(IoEventsData::wutWantRemoveSock);
 }
 
 bool IoService::associate( SocketSharedPtr sock, io::IoServiceThread * th )

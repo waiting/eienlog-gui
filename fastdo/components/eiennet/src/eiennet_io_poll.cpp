@@ -262,7 +262,7 @@ void _PollWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
 }
 
 // class IoEventsData -------------------------------------------------------------------------
-IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _portSockWakeUp(0), _sockIoCount(0), _timerIoCount(0)
+IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _mtxWantRemoveSocks(true), _portSockWakeUp(0), _sockIoCount(0), _timerIoCount(0)
 {
     if ( _sockWakeUp.bind( eiennet::ip::EndPoint( "", 0 ) ) )
     {
@@ -292,7 +292,34 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
         if ( fd == this->_sockWakeUp.get() ) // 处理wake up事件
         {
             eiennet::ip::EndPoint ep;
-            this->_sockWakeUp.recvFrom( &ep, sizeof(winux::ushort) * 16 );
+            auto wutData = this->_sockWakeUp.recvFrom( &ep, sizeof(winux::ushort) * 16 );
+            size_t n = wutData.size() / sizeof(winux::ushort);
+            for ( size_t i = 0; i < n; i++ )
+            {
+                auto wut = *wutData.getAt<winux::ushort>(i);
+                switch ( wut )
+                {
+                case wutWantRemoveSock:
+                    {
+                        winux::ScopeGuard guard(this->_mtxWantRemoveSocks);
+                        for ( auto & sock : this->_wantRemoveSocks )
+                        {
+                            auto itVecStruct = this->_ioVecMap.find( sock->get() );
+                            if ( itVecStruct != this->_ioVecMap.end() )
+                            {
+                                for ( auto * ioCtx : itVecStruct->second.ctxs )
+                                {
+                                    _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
+                                    ioCtx->cancel(cancelRemove);
+                                    ioCtx->changeState(stateCancel);
+                                }
+                            }
+                        }
+                        this->_wantRemoveSocks.clear();
+                    }
+                    break;
+                }
+            }
         }
         else // 处理IO事件
         {
@@ -970,7 +997,7 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
 void IoEventsData::wakeUpTrigger( WakeUpType type )
 {
     winux::ushort t = (winux::ushort)type;
-    _sockWakeUp.sendTo( eiennet::ip::EndPoint( "127.0.0.1", _portSockWakeUp ), &t, sizeof(t) );
+    this->_sockWakeUp.sendTo( eiennet::ip::EndPoint( "127.0.0.1", this->_portSockWakeUp ), &t, sizeof(t) );
 }
 
 void IoEventsData::prePost( IoCtx * ioCtx )
@@ -1081,7 +1108,6 @@ void IoEventsData::post( IoCtx * ioCtx )
                     this->_poll.mod( sockFd, ioVecStruct.events );
 
                     this->_sockIoCount++;
-
                 }
             }
             else // 未存在此socket
@@ -1395,18 +1421,11 @@ void IoService::timerTrigger( io::IoTimerCtx * timerCtx )
 
 void IoService::removeSock( SocketSharedPtr sock )
 {
+    if ( !sock ) return;
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
-    auto & ioVecMap = ioEvents._ioVecMap;
-    auto itVecStruct = ioVecMap.find( sock->get() );
-    if ( itVecStruct != ioVecMap.end() )
-    {
-        for ( auto * ioCtx : itVecStruct->second.ctxs )
-        {
-            _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
-            ioCtx->cancel(cancelRemove);
-            ioCtx->changeState(stateCancel);
-        }
-    }
+    winux::ScopeGuard guard(ioEvents._mtxWantRemoveSocks);
+    ioEvents._wantRemoveSocks.push_back(sock);
+    ioEvents.wakeUpTrigger(IoEventsData::wutWantRemoveSock);
 }
 
 bool IoService::associate( SocketSharedPtr sock, io::IoServiceThread * th )
