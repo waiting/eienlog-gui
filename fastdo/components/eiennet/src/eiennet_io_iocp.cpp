@@ -1101,7 +1101,7 @@ bool _PostAccept( IoService * serv, IoAcceptCtx * ctx )
 
 void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux::uint64 timeoutMs, IoAcceptCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoAcceptCtx::New();
     ctx->timeoutMs = timeoutMs;
@@ -1178,7 +1178,7 @@ void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep,
 {
     if ( !sock->_tryCreate( ep.getAddrFamily(), true, eiennet::async::Socket::sockStream, true, eiennet::async::Socket::protoUnspec, false ) ) return;
 
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoConnectCtx::New();
     ctx->timeoutMs = timeoutMs;
@@ -1261,7 +1261,7 @@ bool _PostRecv( IoService * serv, IoRecvCtx * ctx )
 
 void IoService::postRecv( SocketSharedPtr sock, bool discard, size_t targetSize, IoRecvCtx::OkFn cbOk, IoRecvCtx::FailFn cbFail, winux::uint64 timeoutMs, IoRecvCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoRecvCtx::New();
     ctx->timeoutMs = timeoutMs;
@@ -1345,7 +1345,7 @@ bool _PostSend( IoService * serv, IoSendCtx * ctx )
 
 void IoService::postSend( SocketSharedPtr sock, winux::Buffer && data, IoSendCtx::OkFn cbOk, IoSendCtx::FailFn cbFail, winux::uint64 timeoutMs, IoSendCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoSendCtx::New();
     ctx->timeoutMs = timeoutMs;
@@ -1429,7 +1429,7 @@ bool _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx )
 
 void IoService::postRecvFrom( SocketSharedPtr sock, bool discard, size_t targetSize, IoRecvFromCtx::OkFn cbOk, IoRecvFromCtx::FailFn cbFail, winux::uint64 timeoutMs, IoRecvFromCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoRecvFromCtx::New();
     ctx->timeoutMs = timeoutMs;
@@ -1515,7 +1515,7 @@ bool _PostSendTo( IoService * serv, IoSendToCtx * ctx )
 
 void IoService::postSendTo( SocketSharedPtr sock, eiennet::EndPoint const & ep, winux::Buffer && data, IoSendToCtx::OkFn cbOk, IoSendToCtx::FailFn cbFail, winux::uint64 timeoutMs, IoSendToCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    if ( !this->associate( sock, th ) ) return;
+    this->associate( sock, th );
 
     auto * ctx = IoSendToCtx::New();
     ctx->timeoutMs = timeoutMs;
