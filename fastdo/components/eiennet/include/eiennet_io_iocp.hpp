@@ -11,6 +11,11 @@ namespace iocp
     struct IoConnectCtx;
     bool _PostAccept( IoService * serv, IoAcceptCtx * ctx );
     bool _PostConnect( IoService * serv, IoConnectCtx * ctx, eiennet::EndPoint const & ep );
+    bool _PostRecv( IoService * serv, IoRecvCtx * ctx );
+    bool _PostSend( IoService * serv, IoSendCtx * ctx );
+    bool _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx );
+    bool _PostSendTo( IoService * serv, IoSendToCtx * ctx );
+    bool _PostTimer( IoService * serv, IoTimerCtx * ctx );
 }
 /** \brief IOCP封装 */
 class EIENNET_DLL Iocp
@@ -48,6 +53,12 @@ struct IoCtx : virtual io::IoCtx
 {
     OVERLAPPED ol;
 
+    // 实际投递到系统
+    virtual bool post()
+    {
+        return false;
+    }
+
 protected:
     IoCtx()
     {
@@ -66,7 +77,7 @@ public:
     winux::uint32 remoteAddrLen;
     SocketSharedPtr clientSock;
 
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -90,7 +101,7 @@ protected:
 struct IoConnectCtx : IoCtx, io::IoConnectCtx, winux::EnableStaticNew<IoConnectCtx>
 {
 public:
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -119,7 +130,7 @@ struct IoRecvCtx : IoCtx, io::IoRecvCtx, winux::EnableStaticNew<IoRecvCtx>
     WSABUF wsabuf;
 
 public:
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -148,7 +159,7 @@ struct IoSendCtx : IoCtx, io::IoSendCtx, winux::EnableStaticNew<IoSendCtx>
     WSABUF wsabuf;
 
 public:
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -177,7 +188,7 @@ struct IoRecvFromCtx : IoCtx, io::IoRecvFromCtx, winux::EnableStaticNew<IoRecvFr
     WSABUF wsabuf;
 
 public:
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -206,7 +217,7 @@ struct IoSendToCtx : IoCtx, io::IoSendToCtx, winux::EnableStaticNew<IoSendToCtx>
     WSABUF wsabuf;
 
 public:
-    virtual bool cancel( CancelType cancelType ) override
+    bool cancel( CancelType cancelType ) override
     {
         IoCtx::cancel(cancelType);
         if ( this->sock && this->sock->operator bool() )
@@ -240,7 +251,10 @@ struct IoTimerCtx : IoCtx, io::IoTimerCtx, winux::EnableStaticNew<IoTimerCtx>
     //size_t hadBytes;
     //eiennet::ip::EndPoint epFrom;
 
-    virtual bool cancel( CancelType cancelType ) override { return io::IoTimerCtx::cancel(cancelType); }
+    bool cancel( CancelType cancelType ) override
+    {
+        return io::IoTimerCtx::cancel(cancelType);
+    }
 
 protected:
     IoTimerCtx()
