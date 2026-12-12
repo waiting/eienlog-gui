@@ -1165,22 +1165,26 @@ void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux:
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
 void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep, IoConnectCtx::OkFn cbOk, winux::uint64 timeoutMs, IoConnectCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    this->associate( sock, th );
+    if ( !sock->_tryCreate( ep.getAddrFamily(), true, eiennet::Socket::sockStream, true, eiennet::Socket::protoUnspec, false ) ) return;
 
-    sock->connect(ep);
+    this->associate( sock, th );
 
     auto * ctx = IoConnectCtx::New();
     ctx->timeoutMs = timeoutMs;
     ctx->sock = sock;
     ctx->cbOk = cbOk;
     ctx->cbTimeout = cbTimeout;
+    ctx->ep.attachNew( ep.clone() );
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
+
+    sock->connect(ep);
 
     // 超时处理
     if ( ctx->timeoutMs != -1 )
@@ -1193,6 +1197,7 @@ void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep,
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
@@ -1222,6 +1227,7 @@ void IoService::postRecv( SocketSharedPtr sock, bool discard, size_t targetSize,
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
@@ -1250,6 +1256,7 @@ void IoService::postSend( SocketSharedPtr sock, winux::Buffer && data, IoSendCtx
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
@@ -1279,6 +1286,7 @@ void IoService::postRecvFrom( SocketSharedPtr sock, bool discard, size_t targetS
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
@@ -1308,6 +1316,7 @@ void IoService::postSendTo( SocketSharedPtr sock, eiennet::EndPoint const & ep, 
     // 投递 IO
     ioEvents.prePost(ctx);
 
+    // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
@@ -1355,8 +1364,9 @@ void IoService::postTimer( TimerSharedPtr timer, winux::uint64 timeoutMs, bool p
     timer->set( timeoutMs, periodic );
 
     // 如果有关联的IoSocketCtx就不必唤醒更新，因为IoSocketCtx投递时会唤醒
-    if ( !assocCtx)
+    if ( !assocCtx )
     {
+        // 唤醒更新
         ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
     }
 }

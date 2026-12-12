@@ -1515,17 +1515,20 @@ void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux:
 
 void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep, IoConnectCtx::OkFn cbOk, winux::uint64 timeoutMs, IoConnectCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
-    this->associate( sock, th );
+    if ( !sock->_tryCreate( ep.getAddrFamily(), true, eiennet::Socket::sockStream, true, eiennet::Socket::protoUnspec, false ) ) return;
 
-    sock->connect(ep);
+    this->associate( sock, th );
 
     auto * ctx = IoConnectCtx::New();
     ctx->timeoutMs = timeoutMs;
     ctx->sock = sock;
     ctx->cbOk = cbOk;
     ctx->cbTimeout = cbTimeout;
+    ctx->ep.attachNew( ep.clone() );
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
+
+    sock->connect(ep);
 
     // 超时处理
     if ( ctx->timeoutMs != -1 )

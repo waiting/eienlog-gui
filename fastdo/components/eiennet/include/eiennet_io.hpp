@@ -149,6 +149,7 @@ struct IoConnectCtx : IoSocketCtx
     OkFn cbOk; //!< 成功回调函数
     TimeoutFn cbTimeout; //!< 超时回调函数
 
+    winux::SimplePointer<eiennet::EndPoint> ep; //!< 连接的EP
     winux::uint64 costTimeMs; //!< 总花费时间
 
 protected:
