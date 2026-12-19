@@ -244,27 +244,47 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             auto * timerCtx = static_cast<IoTimerCtx *>(ioCtx);
                             auto timer = timerCtx->timer; // 定时器对象
 
-                            if ( timerCtx->cbOk )
-                            {
-                                timerCtx->cbOk( timer, timerCtx ); // 调用回调函数
-                            }
-
+                            bool isCurrent;
                             {
                                 winux::ScopeGuard guard( timer->getMutex() );
-                                if ( timerCtx->periodic == false ) // 非周期
+                                isCurrent = timer->_timerCtx == timerCtx;
+                            }
+
+                            if ( isCurrent )
+                            {
+                                if ( timerCtx->cbOk )
                                 {
+                                    timerCtx->cbOk( timer, timerCtx ); // 调用回调函数
+                                }
+
+                                {
+                                    winux::ScopeGuard guard( timer->getMutex() );
+                                    if ( timer->_timerCtx == timerCtx )
                                     {
-                                        winux::ScopeUnguard unguard( timer->getMutex() );
-                                        timer->unset();
-                                        // 已处理，完成这个请求
+                                        if ( timerCtx->periodic == false ) // 非周期
+                                        {
+                                            {
+                                                winux::ScopeUnguard unguard( timer->getMutex() );
+                                                timer->unset();
+                                                // 已处理，完成这个请求
+                                                timerCtx->changeState(stateFinish);
+                                            }
+                                            timer->_timerCtx = nullptr;
+                                        }
+                                        else
+                                        {
+                                            timer->_posted = false;
+                                        }
+                                    }
+                                    else
+                                    {
                                         timerCtx->changeState(stateFinish);
                                     }
-                                    timer->_timerCtx = nullptr;
                                 }
-                                else
-                                {
-                                    timer->_posted = false;
-                                }
+                            }
+                            else
+                            {
+                                timerCtx->changeState(stateFinish);
                             }
                         }
                         break;
@@ -637,48 +657,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
             {
             case IoEventsData::wutWantRemoveSock:
                 {
-                    winux::ScopeGuard guard(ioEvents._mtxWantRemoveSocks);
-                    for ( auto & sock : ioEvents._wantRemoveSocks )
-                    {
-                        // 移除ioVecNap中的socket IOs
-                        auto itVecStruct = ioEvents._ioVecMap.find( sock->get() );
-                        if ( itVecStruct != ioEvents._ioVecMap.end() )
-                        {
-                            for ( auto * ioCtx : itVecStruct->second.ctxs )
-                            {
-                                _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
-                                ioCtx->cancel(cancelRemove);
-                                //ioCtx->changeState(stateCancel);
-                            }
-                        }
-
-                        // 移除未投递的socket IOs
-                        {
-                            winux::ScopeGuard guard(ioEvents._mtxPreIoCtxs);
-                            for ( auto it = ioEvents._preIoCtxs.begin(); it != ioEvents._preIoCtxs.end(); )
-                            {
-                                auto * ioCtx = *it;
-                                if ( ioCtx->type != ioTimer )
-                                {
-                                    auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
-                                    if ( sockCtx->sock.get() == sock.get() )
-                                    {
-                                        sockCtx->decRef();
-                                        it = ioEvents._preIoCtxs.erase(it);
-                                    }
-                                    else
-                                    {
-                                        it++;
-                                    }
-                                }
-                                else
-                                {
-                                    it++;
-                                }
-                            }
-                        }
-                    }
-                    ioEvents._wantRemoveSocks.clear();
+                    ioEvents._handleWantRemoveSock();
                 }
                 break;
             }
@@ -718,7 +697,34 @@ void IoEventsData::_handleIoCtxsPost()
                     auto it = std::find( ioVec.begin(), ioVec.end(), ioCtx );
                     if ( it != ioVec.end() ) // 已存在此IoCtx
                     {
-                        // do nothing.
+                        if ( ioCtx->state <= stateNormal )
+                            ioCtx->post();
+                    }
+                    else
+                    {
+                        if ( ioCtx->state > stateNormal )
+                        {
+                            ioCtx->decRef();
+                        }
+                        else
+                        {
+                            if ( ioCtx->post() )
+                            {
+                                ioCtx->state = stateNormal; // 投递前状态改为正常状态
+                                this->post(ioCtx);
+                            }
+                            else
+                            {
+                                ioCtx->decRef();
+                            }
+                        }
+                    }
+                }
+                else // 未存在此timer
+                {
+                    if ( ioCtx->state > stateNormal )
+                    {
+                        ioCtx->decRef();
                     }
                     else
                     {
@@ -733,18 +739,7 @@ void IoEventsData::_handleIoCtxsPost()
                         }
                     }
                 }
-                else // 未存在此timer
-                {
-                    if ( ioCtx->post() )
-                    {
-                        ioCtx->state = stateNormal; // 投递前状态改为正常状态
-                        this->post(ioCtx);
-                    }
-                    else
-                    {
-                        ioCtx->decRef();
-                    }
-                }
+
                 // 从preIoCtxs中删除
                 this->_preIoCtxs.erase( i + this->_preIoCtxs.begin() );
             }
@@ -1011,6 +1006,52 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
         // 如果已经是end则不能再++it
         if ( !hasEraseInIoVecMap && itVecStruct != this->_ioVecMap.end() ) ++itVecStruct;
     }
+}
+
+void IoEventsData::_handleWantRemoveSock()
+{
+    winux::ScopeGuard guard(this->_mtxWantRemoveSocks);
+    for ( auto & sock : this->_wantRemoveSocks )
+    {
+        // 移除`_ioVecNap`中的socket IoCtxs
+        auto itVecStruct = this->_ioVecMap.find( sock->get() );
+        if ( itVecStruct != this->_ioVecMap.end() )
+        {
+            for ( auto * ioCtx : itVecStruct->second.ctxs )
+            {
+                _IoSocketCtxClearTimerCtx( dynamic_cast<IoSocketCtx *>(ioCtx) );
+                ioCtx->cancel(cancelRemove);
+                //ioCtx->changeState(stateCancel);
+            }
+        }
+
+        // 移除未投递的socket IoCtxs
+        {
+            winux::ScopeGuard guard(this->_mtxPreIoCtxs);
+            for ( auto it = this->_preIoCtxs.begin(); it != this->_preIoCtxs.end(); )
+            {
+                auto * ioCtx = *it;
+                if ( ioCtx->type != ioTimer )
+                {
+                    auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
+                    if ( sockCtx->sock.get() == sock.get() )
+                    {
+                        sockCtx->decRef();
+                        it = this->_preIoCtxs.erase(it);
+                    }
+                    else
+                    {
+                        it++;
+                    }
+                }
+                else
+                {
+                    it++;
+                }
+            }
+        }
+    }
+    this->_wantRemoveSocks.clear();
 }
 
 void IoEventsData::wakeUpTrigger( WakeUpType type )

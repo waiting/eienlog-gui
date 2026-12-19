@@ -190,6 +190,8 @@ private:
     void _handleIoCtxsCallback( int rc );
     // 处理IoCtxs超时响应以及删除取消的IO
     void _handleIoCtxsTimeoutAndDelete();
+    // 处理wantRemoveSock唤醒
+    void _handleWantRemoveSock();
 
     std::vector<IoCtx *> _preIoCtxs; //!< 预投递的IoCtxs
     winux::Mutex _mtxPreIoCtxs; //!< 互斥量，保护PreIoCtxs数据
