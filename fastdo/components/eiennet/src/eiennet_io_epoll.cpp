@@ -957,30 +957,30 @@ void IoEventsData::_handleWantRemoveSock()
         }
 
         // 移除未投递的socket IoCtxs
-        {
-            winux::ScopeGuard guard(this->_mtxPreIoCtxs);
-            for ( auto it = this->_preIoCtxs.begin(); it != this->_preIoCtxs.end(); )
-            {
-                auto * ioCtx = *it;
-                if ( ioCtx->type != ioTimer )
-                {
-                    auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
-                    if ( sockCtx->sock.get() == sock.get() )
-                    {
-                        sockCtx->decRef();
-                        it = this->_preIoCtxs.erase(it);
-                    }
-                    else
-                    {
-                        it++;
-                    }
-                }
-                else
-                {
-                    it++;
-                }
-            }
-        }
+        //{
+        //    winux::ScopeGuard guard(this->_mtxPreIoCtxs);
+        //    for ( auto it = this->_preIoCtxs.begin(); it != this->_preIoCtxs.end(); )
+        //    {
+        //        auto * ioCtx = *it;
+        //        if ( ioCtx->type != ioTimer )
+        //        {
+        //            auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
+        //            if ( sockCtx->sock.get() == sock.get() )
+        //            {
+        //                sockCtx->decRef();
+        //                it = this->_preIoCtxs.erase(it);
+        //            }
+        //            else
+        //            {
+        //                it++;
+        //            }
+        //        }
+        //        else
+        //        {
+        //            it++;
+        //        }
+        //    }
+        //}
     }
     this->_wantRemoveSocks.clear();
 }

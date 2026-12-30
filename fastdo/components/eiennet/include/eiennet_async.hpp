@@ -227,15 +227,17 @@ public:
     /** \brief 停止定时器
      *
      *  标记定时器关联的IoTimerCtx为主动取消，标记为非周期。
-     *  如果定时器未触发信号，返回`IoTimerCtx`并设置`Timer::_timerCtx`为`nullptr`，否则返回`nullptr`。 */
-    io::IoTimerCtx * stop();
+     *  如果定时器未触发信号，返回`true`并设置`Timer::_timerCtx`为`nullptr`，否则返回`false`。 */
+    bool stop();
 
+    /** \brief 投递一个`IoTimerCtx`，不能在此`cbOk`回调函数里调用 */
     template < typename _Fx1 >
     void waitAsync( winux::uint64 timeoutMs, bool periodic, _Fx1 && cbOk )
     {
         this->waitAsyncEx( timeoutMs, periodic, std::forward<_Fx1>(cbOk) );
     }
 
+    /** \brief 投递一个`IoTimerCtx`，不能在此`cbOk`回调函数里调用 */
     template < typename _Fx1 >
     void waitAsyncEx(
         winux::uint64 timeoutMs,

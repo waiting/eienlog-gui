@@ -94,14 +94,21 @@ void Timer::create()
 
 void Timer::destroy()
 {
-    winux::ScopeGuard guard(this->_mtx);
 #if defined(OS_WIN)
-    if ( _self->_pTpTimer )
+    PTP_TIMER pTpTimer = nullptr;
     {
-        CloseThreadpoolTimer(_self->_pTpTimer);
+        winux::ScopeGuard guard(this->_mtx);
+        pTpTimer = _self->_pTpTimer;
         _self->_pTpTimer = nullptr;
     }
+    if ( pTpTimer )
+    {
+        SetThreadpoolTimer( pTpTimer, nullptr, 0, 0 );
+        WaitForThreadpoolTimerCallbacks( pTpTimer, TRUE );
+        CloseThreadpoolTimer(pTpTimer);
+    }
 #else
+    winux::ScopeGuard guard(this->_mtx);
     if ( _self->_timerFd != -1 )
     {
         close(_self->_timerFd);
@@ -157,7 +164,7 @@ void Timer::unset()
 #endif
 }
 
-io::IoTimerCtx * Timer::stop()
+bool Timer::stop()
 {
     winux::ScopeGuard guard(this->_mtx);
     if ( this->_timerCtx )
@@ -170,12 +177,11 @@ io::IoTimerCtx * Timer::stop()
         this->_timerCtx->periodic = false; // 设为非周期
         if ( this->_posted == false ) // 还未投递
         {
-            auto * timerCtx = this->_timerCtx;
             this->_timerCtx = nullptr;
-            return timerCtx;
+            return true;
         }
     }
-    return nullptr;
+    return false;
 }
 
 intptr_t Timer::get() const

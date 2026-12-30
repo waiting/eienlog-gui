@@ -304,7 +304,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                                 if ( accCtx->cbOk( accCtx->sock, clientSock, accCtx->clientEp ) )
                                 {
                                     accCtx->startTime = winux::GetUtcTimeMs();
-                                    _PostAccept( serv, accCtx );
+                                    accCtx->startup();
                                 }
                                 else
                                 {
@@ -315,7 +315,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             else
                             {
                                 accCtx->startTime = winux::GetUtcTimeMs();
-                                _PostAccept( serv, accCtx );
+                                accCtx->startup();
                             }
                         }
                         break;
@@ -373,7 +373,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             else
                             {
                                 recvCtx->startTime = winux::GetUtcTimeMs();
-                                _PostRecv( serv, recvCtx );
+                                recvCtx->startup();
                             }
                         }
                         break;
@@ -424,7 +424,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             else
                             {
                                 sendCtx->startTime = winux::GetUtcTimeMs();
-                                _PostSend( serv, sendCtx );
+                                sendCtx->startup();
                             }
                         }
                         break;
@@ -467,7 +467,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             else
                             {
                                 recvFromCtx->startTime = winux::GetUtcTimeMs();
-                                _PostRecvFrom( serv, recvFromCtx );
+                                recvFromCtx->startup();
                             }
                         }
                         break;
@@ -519,7 +519,7 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
                             else
                             {
                                 sendToCtx->startTime = winux::GetUtcTimeMs();
-                                _PostSendTo( serv, sendToCtx );
+                                sendToCtx->startup();
                             }
                         }
                         break;
@@ -667,7 +667,6 @@ void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData &
     }
 
     //while ( b || ol || err != ERROR_ABANDONED_WAIT_0 ); // 如果获取成功或者不是放弃等待，继续进行下一次获取
-
 }
 
 // class IoEventsData -------------------------------------------------------------------------
@@ -698,7 +697,7 @@ void IoEventsData::_handleIoCtxsPost()
                     if ( it != ioVec.end() ) // 已存在此IoCtx
                     {
                         if ( ioCtx->state <= stateNormal )
-                            ioCtx->post();
+                            ioCtx->startup();
                     }
                     else
                     {
@@ -708,7 +707,7 @@ void IoEventsData::_handleIoCtxsPost()
                         }
                         else
                         {
-                            if ( ioCtx->post() )
+                            if ( ioCtx->startup() )
                             {
                                 ioCtx->state = stateNormal; // 投递前状态改为正常状态
                                 this->post(ioCtx);
@@ -728,7 +727,7 @@ void IoEventsData::_handleIoCtxsPost()
                     }
                     else
                     {
-                        if ( ioCtx->post() )
+                        if ( ioCtx->startup() )
                         {
                             ioCtx->state = stateNormal; // 投递前状态改为正常状态
                             this->post(ioCtx);
@@ -769,7 +768,7 @@ void IoEventsData::_handleIoCtxsPost()
                         bool b;
                         {
                             winux::ScopeUnguard unguard(this->_mtxPreIoCtxs);
-                            b = ioCtx->post();
+                            b = ioCtx->startup();
                         }
                         if ( b )
                         {
@@ -789,7 +788,7 @@ void IoEventsData::_handleIoCtxsPost()
                     bool b;
                     {
                         winux::ScopeUnguard unguard(this->_mtxPreIoCtxs);
-                        b = ioCtx->post();
+                        b = ioCtx->startup();
                     }
                     if ( b )
                     {
@@ -852,7 +851,7 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
                                         memset( &ctx->ol, 0, sizeof(ctx->ol) );
                                         // 重投这个IO请求和Timer
                                         ctx->startTime = winux::GetUtcTimeMs();
-                                        _PostAccept( ctx->sock->getService<IoService>(), ctx );
+                                        ctx->startup();
                                     }
                                     else
                                     {
@@ -870,7 +869,7 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
                                     memset( &ctx->ol, 0, sizeof(ctx->ol) );
                                     // 重投这个IO请求和Timer
                                     ctx->startTime = winux::GetUtcTimeMs();
-                                    _PostAccept( ctx->sock->getService<IoService>(), ctx );
+                                    ctx->startup();
                                 }
                             }
                             break;
@@ -1129,30 +1128,30 @@ int IoService::run()
     return 0;
 }
 
-EIENNET_FUNC_IMPL(bool) _PostAccept( IoService * serv, IoAcceptCtx * ctx )
+bool IoAcceptCtx::startup()
 {
     // 获取绑定IP
     eiennet::ip::EndPoint ep;
-    ctx->sock->getBoundEp(&ep);
+    this->sock->getBoundEp(&ep);
 
     // 创建现成的socket
-    ctx->clientSock = ctx->sock->onCreateClient( serv, -1, false );
-    ctx->clientSock->create( ep.getAddrFamily(), eiennet::Socket::sockStream, eiennet::Socket::protoUnspec );
+    this->clientSock = this->sock->onCreateClient( this->sock->getService(), -1, false );
+    this->clientSock->create( ep.getAddrFamily(), eiennet::Socket::sockStream, eiennet::Socket::protoUnspec );
 
     DWORD dw;
     BOOL b;
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     // 投递 IO
     b = ioEvents._iocp._self->AcceptEx(
-        ctx->sock->get(),
-        ctx->clientSock->get(),
-        ctx->outputBuf.get(),
+        this->sock->get(),
+        this->clientSock->get(),
+        this->outputBuf.get(),
         0,
-        ctx->localAddrLen,
-        ctx->remoteAddrLen,
+        this->localAddrLen,
+        this->remoteAddrLen,
         &dw,
-        &ctx->ol
+        &this->ol
     );
 
     // 检测是否真的投递IO到iocp
@@ -1162,17 +1161,17 @@ EIENNET_FUNC_IMPL(bool) _PostAccept( IoService * serv, IoAcceptCtx * ctx )
         if ( err && err != ERROR_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1206,20 +1205,20 @@ void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux:
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostConnect( IoService * serv, IoConnectCtx * ctx )
+bool IoConnectCtx::startup()
 {
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     BOOL b;
     // 投递 IO
     b = ioEvents._iocp._self->ConnectEx(
-        ctx->sock->get(),
-        ctx->ep->get<sockaddr>(),
-        ctx->ep->size(),
+        this->sock->get(),
+        this->ep->get<sockaddr>(),
+        this->ep->size(),
         nullptr,
         0,
         nullptr,
-        &ctx->ol
+        &this->ol
     );
 
     // 检测是否真的投递IO到iocp
@@ -1229,17 +1228,17 @@ EIENNET_FUNC_IMPL(bool) _PostConnect( IoService * serv, IoConnectCtx * ctx )
         if ( err && err != ERROR_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1270,33 +1269,33 @@ void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep,
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostRecv( IoService * serv, IoRecvCtx * ctx )
+bool IoRecvCtx::startup()
 {
     DWORD dwBytes = 0;
     DWORD flag = 0;
 
-    if ( !ctx->discard )
+    if ( !this->discard )
     {
-        ctx->wsabuf.len = (ULONG)( ctx->data.capacity() - ctx->hadBytes );
-        ctx->wsabuf.buf = ctx->data.getAt<CHAR>(ctx->hadBytes);
+        this->wsabuf.len = (ULONG)( this->data.capacity() - this->hadBytes );
+        this->wsabuf.buf = this->data.getAt<CHAR>(this->hadBytes);
     }
     else
     {
-        ctx->wsabuf.len = (ULONG)ctx->data.capacity();
-        ctx->wsabuf.buf = ctx->data.get<CHAR>();
+        this->wsabuf.len = (ULONG)this->data.capacity();
+        this->wsabuf.buf = this->data.get<CHAR>();
     }
 
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     // 投递 IO
     int rc;
     rc = WSARecv(
-        ctx->sock->get(),
-        &ctx->wsabuf,
+        this->sock->get(),
+        &this->wsabuf,
         1,
         &dwBytes,
         &flag,
-        &ctx->ol,
+        &this->ol,
         nullptr
     );
 
@@ -1307,17 +1306,17 @@ EIENNET_FUNC_IMPL(bool) _PostRecv( IoService * serv, IoRecvCtx * ctx )
         if ( err && err != WSA_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1354,25 +1353,25 @@ void IoService::postRecv( SocketSharedPtr sock, bool discard, size_t targetSize,
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostSend( IoService * serv, IoSendCtx * ctx )
+bool IoSendCtx::startup()
 {
     DWORD dwBytes = 0;
     DWORD flag = 0;
 
-    ctx->wsabuf.len = (ULONG)( ctx->data.size() - ctx->hadBytes );
-    ctx->wsabuf.buf = ctx->data.getAt<CHAR>(ctx->hadBytes);
+    this->wsabuf.len = (ULONG)( this->data.size() - this->hadBytes );
+    this->wsabuf.buf = this->data.getAt<CHAR>(this->hadBytes);
 
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     // 投递 IO
     int rc;
     rc = WSASend(
-        ctx->sock->get(),
-        &ctx->wsabuf,
+        this->sock->get(),
+        &this->wsabuf,
         1,
         &dwBytes,
         flag,
-        &ctx->ol,
+        &this->ol,
         nullptr
     );
 
@@ -1383,17 +1382,17 @@ EIENNET_FUNC_IMPL(bool) _PostSend( IoService * serv, IoSendCtx * ctx )
         if ( err && err != WSA_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1420,35 +1419,35 @@ void IoService::postSend( SocketSharedPtr sock, winux::Buffer && data, IoSendCtx
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx )
+bool IoRecvFromCtx::startup()
 {
     DWORD dwBytes = 0;
     DWORD flag = 0;
 
-    if ( !ctx->discard )
+    if ( !this->discard )
     {
-        ctx->wsabuf.len = (ULONG)( ctx->data.capacity() - ctx->hadBytes );
-        ctx->wsabuf.buf = ctx->data.getAt<CHAR>(ctx->hadBytes);
+        this->wsabuf.len = (ULONG)( this->data.capacity() - this->hadBytes );
+        this->wsabuf.buf = this->data.getAt<CHAR>(this->hadBytes);
     }
     else
     {
-        ctx->wsabuf.len = (ULONG)ctx->data.capacity();
-        ctx->wsabuf.buf = ctx->data.get<CHAR>();
+        this->wsabuf.len = (ULONG)this->data.capacity();
+        this->wsabuf.buf = this->data.get<CHAR>();
     }
 
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     // 投递 IO
     int rc;
     rc = WSARecvFrom(
-        ctx->sock->get(),
-        &ctx->wsabuf,
+        this->sock->get(),
+        &this->wsabuf,
         1,
         &dwBytes,
         &flag,
-        ctx->epFrom.get<sockaddr>(),
-        (LPINT)&ctx->epFrom.size(),
-        &ctx->ol,
+        this->epFrom.get<sockaddr>(),
+        (LPINT)&this->epFrom.size(),
+        &this->ol,
         nullptr
     );
 
@@ -1459,17 +1458,17 @@ EIENNET_FUNC_IMPL(bool) _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx )
         if ( err && err != WSA_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1506,27 +1505,27 @@ void IoService::postRecvFrom( SocketSharedPtr sock, bool discard, size_t targetS
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostSendTo( IoService * serv, IoSendToCtx * ctx )
+bool IoSendToCtx::startup()
 {
     DWORD dwBytes = 0;
     DWORD flag = 0;
 
-    ctx->wsabuf.len = (ULONG)( ctx->data.size() - ctx->hadBytes );
-    ctx->wsabuf.buf = ctx->data.getAt<CHAR>(ctx->hadBytes);
+    this->wsabuf.len = (ULONG)( this->data.size() - this->hadBytes );
+    this->wsabuf.buf = this->data.getAt<CHAR>(this->hadBytes);
 
-    IoEventsData & ioEvents = ctx->sock->getThread() ? ctx->sock->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
 
     // 投递 IO
     int rc;
     rc = WSASendTo(
-        ctx->sock->get(),
-        &ctx->wsabuf,
+        this->sock->get(),
+        &this->wsabuf,
         1,
         &dwBytes,
         flag,
-        ctx->epTo->get<sockaddr>(),
-        ctx->epTo->size(),
-        &ctx->ol,
+        this->epTo->get<sockaddr>(),
+        this->epTo->size(),
+        &this->ol,
         nullptr
     );
 
@@ -1537,17 +1536,17 @@ EIENNET_FUNC_IMPL(bool) _PostSendTo( IoService * serv, IoSendToCtx * ctx )
         if ( err && err != WSA_IO_PENDING )
         {
             // 其他错误，主动取消IoCtx
-            ctx->cancel(cancelProactive);
+            this->cancel(cancelProactive);
             return false;
         }
     }
 
     // 超时处理
-    if ( ctx->timeoutMs != -1 )
+    if ( this->timeoutMs != -1 )
     {
-        eiennet::async::Timer::New(serv)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
             _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, ctx->sock->getThread() );
+        }, this, this->sock->getThread() );
     }
 
     return true;
@@ -1575,10 +1574,10 @@ void IoService::postSendTo( SocketSharedPtr sock, eiennet::EndPoint const & ep, 
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
-EIENNET_FUNC_IMPL(bool) _PostTimer( IoService * serv, IoTimerCtx * ctx )
+bool IoTimerCtx::startup()
 {
-    IoEventsData & ioEvents = ctx->timer->getThread() ? ctx->timer->getThread<IoServiceThread>()->_ioEvents : serv->_ioEvents;
-    ctx->timer->set( ctx->timeoutMs, ctx->periodic );
+    IoEventsData & ioEvents = this->timer->getThread() ? this->timer->getThread<IoServiceThread>()->_ioEvents : this->timer->getService<IoService>()->_ioEvents;
+    this->timer->set( this->timeoutMs, this->periodic );
     return true;
 }
 

@@ -67,6 +67,8 @@ namespace poll
 /** \brief 接受场景接口 */
 struct IoAcceptCtx : io::IoAcceptCtx, winux::EnableStaticNew<IoAcceptCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoAcceptCtx() { }
     virtual ~IoAcceptCtx() { }
@@ -77,6 +79,8 @@ protected:
 /** \brief 连接场景接口 */
 struct IoConnectCtx : io::IoConnectCtx, winux::EnableStaticNew<IoConnectCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoConnectCtx() { }
     virtual ~IoConnectCtx() { }
@@ -87,6 +91,8 @@ protected:
 /** \brief 数据接收场景接口 */
 struct IoRecvCtx : io::IoRecvCtx, winux::EnableStaticNew<IoRecvCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoRecvCtx() { }
     virtual ~IoRecvCtx() { }
@@ -97,6 +103,8 @@ protected:
 /** \brief 数据发送场景接口 */
 struct IoSendCtx : io::IoSendCtx, winux::EnableStaticNew<IoSendCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoSendCtx() { }
     virtual ~IoSendCtx() { }
@@ -107,6 +115,8 @@ protected:
 /** \brief 无连接，数据接收场景接口 */
 struct IoRecvFromCtx : io::IoRecvFromCtx, winux::EnableStaticNew<IoRecvFromCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoRecvFromCtx() { }
     virtual ~IoRecvFromCtx() { }
@@ -117,6 +127,8 @@ protected:
 /** \brief 无连接，数据发送场景接口 */
 struct IoSendToCtx : io::IoSendToCtx, winux::EnableStaticNew<IoSendToCtx>
 {
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoSendToCtx() { }
     virtual ~IoSendToCtx() { }
@@ -133,6 +145,8 @@ struct IoTimerCtx : io::IoTimerCtx, winux::EnableStaticNew<IoTimerCtx>
 #else
 
 #endif
+    EIENNET_DLL bool startup() override;
+
 protected:
     IoTimerCtx()
     {
@@ -248,6 +262,14 @@ private:
     IoService * _serv;
     bool _stop;
 
+    friend struct IoAcceptCtx;
+    friend struct IoConnectCtx;
+    friend struct IoRecvCtx;
+    friend struct IoSendCtx;
+    friend struct IoRecvFromCtx;
+    friend struct IoSendToCtx;
+    friend struct IoTimerCtx;
+
     friend class IoService;
 
     DISABLE_OBJECT_COPY(IoServiceThread)
@@ -344,6 +366,14 @@ public:
 private:
     IoEventsData _ioEvents;
     bool _stop;
+
+    friend struct IoAcceptCtx;
+    friend struct IoConnectCtx;
+    friend struct IoRecvCtx;
+    friend struct IoSendCtx;
+    friend struct IoRecvFromCtx;
+    friend struct IoSendToCtx;
+    friend struct IoTimerCtx;
 
     DISABLE_OBJECT_COPY(IoService)
 };

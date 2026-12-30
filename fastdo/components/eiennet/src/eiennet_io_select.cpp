@@ -566,12 +566,135 @@ IoEventsData::IoEventsData() : _mtxPreIoCtxs(true), _mtxWantRemoveSocks(true), _
 void IoEventsData::_handleIoCtxsPost()
 {
     winux::ScopeGuard guard(this->_mtxPreIoCtxs);
-    for ( auto * ioCtx : this->_preIoCtxs )
+    for ( size_t i = 0; i < this->_preIoCtxs.size(); )
     {
-        ioCtx->state = stateNormal; // 投递前状态改为正常状态
-        this->post(ioCtx);
+        auto * ioCtx = this->_preIoCtxs[i];
+        switch ( ioCtx->type )
+        {
+        case ioTimer:
+            {
+                auto timerFd = _GetFdByIoCtx(ioCtx);
+                auto itVecStruct = this->_ioVecMap.find(timerFd);
+                if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此timer
+                {
+                    auto & ioVecStruct = itVecStruct->second;
+                    auto & ioVec = ioVecStruct.ctxs;
+                    // 一个定时器只会绑定一个IoTimerCtx，因此判断是否存在
+                    auto it = std::find( ioVec.begin(), ioVec.end(), ioCtx );
+                    if ( it != ioVec.end() ) // 已存在此IoCtx
+                    {
+                        if ( ioCtx->state <= stateNormal )
+                            ioCtx->startup();
+                    }
+                    else
+                    {
+                        if ( ioCtx->state > stateNormal )
+                        {
+                            ioCtx->decRef();
+                        }
+                        else
+                        {
+                            if ( ioCtx->startup() )
+                            {
+                                ioCtx->state = stateNormal; // 投递前状态改为正常状态
+                                this->post(ioCtx);
+                            }
+                            else
+                            {
+                                ioCtx->decRef();
+                            }
+                        }
+                    }
+                }
+                else // 未存在此timer
+                {
+                    if ( ioCtx->state > stateNormal )
+                    {
+                        ioCtx->decRef();
+                    }
+                    else
+                    {
+                        if ( ioCtx->startup() )
+                        {
+                            ioCtx->state = stateNormal; // 投递前状态改为正常状态
+                            this->post(ioCtx);
+                        }
+                        else
+                        {
+                            ioCtx->decRef();
+                        }
+                    }
+                }
+
+                // 从`_preIoCtxs`中删除
+                this->_preIoCtxs.erase( i + this->_preIoCtxs.begin() );
+            }
+            break;
+        default:
+            {
+                auto sockFd = _GetFdByIoCtx(ioCtx);
+                auto itVecStruct = this->_ioVecMap.find(sockFd);
+                if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此socket
+                {
+                    auto & ioVecStruct = itVecStruct->second;
+                    auto & ioVec = ioVecStruct.ctxs;
+                    auto it = std::find_if( ioVec.begin(), ioVec.end(), [ioCtx] ( IoCtx * e ) { return e->type == ioCtx->type; } );
+                    if ( it != ioVec.end() ) // 已存在此类型的IoCtx
+                    {
+                        if ( (*it)->type != ioAccept )
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            ioCtx->decRef();
+                            // 从`_preIoCtxs`中删除
+                            this->_preIoCtxs.erase( i + this->_preIoCtxs.begin() );
+                        }
+                    }
+                    else // 未存在此类型的IoCtx
+                    {
+                        bool b;
+                        {
+                            winux::ScopeUnguard unguard(this->_mtxPreIoCtxs);
+                            b = ioCtx->startup();
+                        }
+                        if ( b )
+                        {
+                            ioCtx->state = stateNormal; // 投递前状态改为正常状态
+                            this->post(ioCtx);
+                        }
+                        else
+                        {
+                            ioCtx->decRef();
+                        }
+                        // 从`_preIoCtxs`中删除
+                        this->_preIoCtxs.erase( i + this->_preIoCtxs.begin() );
+                    }
+                }
+                else // 未存在此socket
+                {
+                    bool b;
+                    {
+                        winux::ScopeUnguard unguard(this->_mtxPreIoCtxs);
+                        b = ioCtx->startup();
+                    }
+                    if ( b )
+                    {
+                        ioCtx->state = stateNormal; // 投递前状态改为正常状态
+                        this->post(ioCtx);
+                    }
+                    else
+                    {
+                        ioCtx->decRef();
+                    }
+                    // 从`_preIoCtxs`中删除
+                    this->_preIoCtxs.erase( i + this->_preIoCtxs.begin() );
+                }
+            }
+            break;
+        }
     }
-    this->_preIoCtxs.clear();
 }
 
 void IoEventsData::_handleIoCtxsListen()
@@ -790,29 +913,48 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                             uint64_t cnt = 0;
                             read( timerFd, &cnt, sizeof(uint64_t) );
                         #endif
-
-                            if ( timerCtx->cbOk )
-                            {
-                                // 调用回调函数
-                                timerCtx->cbOk( timer, timerCtx );
-                            }
-
+                            bool isCurrent;
                             {
                                 winux::ScopeGuard guard( timer->getMutex() );
-                                if ( timerCtx->periodic == false ) // 非周期
+                                isCurrent = timer->_timerCtx == timerCtx;
+                            }
+
+                            if ( isCurrent )
+                            {
+                                if ( timerCtx->cbOk )
                                 {
+                                    // 调用回调函数
+                                    timerCtx->cbOk( timer, timerCtx );
+                                }
+
+                                {
+                                    winux::ScopeGuard guard( timer->getMutex() );
+                                    if ( timer->_timerCtx == timerCtx )
                                     {
-                                        winux::ScopeUnguard unguard( timer->getMutex() );
-                                        timer->unset();
-                                        // 已处理，完成这个请求
+                                        if ( timerCtx->periodic == false ) // 非周期
+                                        {
+                                            {
+                                                winux::ScopeUnguard unguard( timer->getMutex() );
+                                                timer->unset();
+                                                // 已处理，完成这个请求
+                                                timerCtx->changeState(stateFinish);
+                                            }
+                                            timer->_timerCtx = nullptr;
+                                        }
+                                        else
+                                        {
+                                            timer->_posted = false;
+                                        }
+                                    }
+                                    else
+                                    {
                                         timerCtx->changeState(stateFinish);
                                     }
-                                    timer->_timerCtx = nullptr;
                                 }
-                                else
-                                {
-                                    timer->_posted = false;
-                                }
+                            }
+                            else
+                            {
+                                timerCtx->changeState(stateFinish);
                             }
 
                             // 就绪数-1
@@ -840,12 +982,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                     {
                                         // 重投这个IO请求和Timer
                                         accCtx->startTime = winux::GetUtcTimeMs();
-                                        if ( accCtx->timeoutMs != -1 )
-                                        {
-                                            eiennet::async::Timer::New( accCtx->sock->getService() )->waitAsyncEx( accCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                                _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                            }, accCtx, accCtx->sock->getThread() );
-                                        }
+                                        accCtx->startup();
                                     }
                                     else
                                     {
@@ -857,12 +994,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                 {
                                     // 重投这个IO请求和Timer
                                     accCtx->startTime = winux::GetUtcTimeMs();
-                                    if ( accCtx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( accCtx->sock->getService() )->waitAsyncEx( accCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, accCtx, accCtx->sock->getThread() );
-                                    }
+                                    accCtx->startup();
                                 }
 
                                 // 就绪数-1
@@ -939,12 +1071,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                 {
                                     // 重投这个IO请求和Timer
                                     recvCtx->startTime = winux::GetUtcTimeMs();
-                                    if ( recvCtx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( sock->getService() )->waitAsyncEx( recvCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, recvCtx, sock->getThread() );
-                                    }
+                                    recvCtx->startup();
                                 }
 
                                 // 就绪数-1
@@ -999,12 +1126,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                 {
                                     // 重投这个IO请求和Timer
                                     sendCtx->startTime = winux::GetUtcTimeMs();
-                                    if ( sendCtx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( sock->getService() )->waitAsyncEx( sendCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, sendCtx, sock->getThread() );
-                                    }
+                                    sendCtx->startup();
                                 }
 
                                 // 就绪数-1
@@ -1062,12 +1184,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                 {
                                     // 重投这个IO请求和Timer
                                     recvFromCtx->startTime = winux::GetUtcTimeMs();
-                                    if ( recvFromCtx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( sock->getService() )->waitAsyncEx( recvFromCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, recvFromCtx, sock->getThread() );
-                                    }
+                                    recvFromCtx->startup();
                                 }
 
                                 // 就绪数-1
@@ -1123,12 +1240,7 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                                 {
                                     // 重投这个IO请求和Timer
                                     sendToCtx->startTime = winux::GetUtcTimeMs();
-                                    if ( sendToCtx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( sock->getService() )->waitAsyncEx( sendToCtx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, sendToCtx, sock->getThread() );
-                                    }
+                                    sendToCtx->startup();
                                 }
 
                                 // 就绪数-1
@@ -1201,12 +1313,7 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
                                         ctx->state = stateNormal; // 重新设置为正常状态
                                         // 重投这个IO请求和Timer
                                         ctx->startTime = winux::GetUtcTimeMs();
-                                        if ( ctx->timeoutMs != -1 )
-                                        {
-                                            eiennet::async::Timer::New( ctx->sock->getService() )->waitAsyncEx( ctx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                                _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                            }, ctx, ctx->sock->getThread() );
-                                        }
+                                        ctx->startup();
                                     }
                                     else
                                     {
@@ -1221,12 +1328,7 @@ void IoEventsData::_handleIoCtxsTimeoutAndDelete()
                                     ctx->state = stateNormal; // 重新设置为正常状态
                                     // 重投这个IO请求和Timer
                                     ctx->startTime = winux::GetUtcTimeMs();
-                                    if ( ctx->timeoutMs != -1 )
-                                    {
-                                        eiennet::async::Timer::New( ctx->sock->getService() )->waitAsyncEx( ctx->timeoutMs, false, [this] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-                                            _IoSocketCtxTimeoutCallback( timer, timerCtx, *this );
-                                        }, ctx, ctx->sock->getThread() );
-                                    }
+                                    ctx->startup();
                                 }
                             }
                             break;
@@ -1388,88 +1490,94 @@ void IoEventsData::prePost( IoCtx * ioCtx )
 
 void IoEventsData::post( IoCtx * ioCtx )
 {
-    switch ( ioCtx->type )
-    {
-    case ioTimer:
-        {
-            auto * timerCtx = dynamic_cast<IoTimerCtx *>(ioCtx);
-            auto timerFd = _GetFdByIoCtx(timerCtx);
-            auto itVecStruct = this->_ioVecMap.find(timerFd);
-            if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此timer
-            {
-                auto & ioVecStruct = itVecStruct->second;
-                auto & ioVec = ioVecStruct.ctxs;
-                // 一个定时器只会绑定一个IoTimerCtx，因此判断是否存在
-                auto it = std::find( ioVec.begin(), ioVec.end(), ioCtx );
-                if ( it != ioVec.end() ) // 已存在此IoCtx
-                {
-                    //auto * existingTimerCtx = dynamic_cast<IoTimerCtx *>(*it);
-                    //auto timer = existingTimerCtx->timer;
-                    //if ( timer->stop() )
-                    //{
-                    //    existingTimerCtx->decRef();
-                    //    // 删除已释放的`IoTimerCtx`
-                    //    ioVec.erase(it);
-                    //}
-                }
-                else
-                {
-                    ioVec.push_back(timerCtx);
-                }
-            }
-            else // 未存在此timer
-            {
-                auto & ioVecStruct = this->_ioVecMap[timerFd];
-                auto & ioVec = ioVecStruct.ctxs;
-                ioVec.push_back(timerCtx);
-            }
-        }
-        break;
-    default:
-        {
-            auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
-            auto sockFd = _GetFdByIoCtx(sockCtx);
-            auto itVecStruct = this->_ioVecMap.find(sockFd);
-            if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此socket
-            {
-                auto & ioVecStruct = itVecStruct->second;
-                auto & ioVec = ioVecStruct.ctxs;
-                auto it = std::find_if( ioVec.begin(), ioVec.end(), [ioCtx] ( IoCtx * e ) { return e->type == ioCtx->type; } );
-                if ( it != ioVec.end() ) // 已存在此类型的IoCtx
-                {
-                    auto * existingCtx = dynamic_cast<IoSocketCtx *>(*it);
-                    if ( existingCtx->timerCtx ) // 如果有超时IO
-                    {
-                        auto timerFd = _GetFdByIoCtx(existingCtx->timerCtx);
-                        auto timer = existingCtx->timerCtx->timer;
-                        existingCtx->timerCtx->assocCtx = nullptr; // 解除关联
-                        if ( timer->stop() )
-                        {
-                            existingCtx->timerCtx->decRef();
-                            // 删除关联的超时timer
-                            this->_ioVecMap.erase(timerFd);
-                        }
-                        existingCtx->timerCtx = nullptr; // 解除关联
-                    }
-                    existingCtx->decRef(); // 释放已存在的IoCtx
-                    ioVec.erase(it);
+    auto fd = _GetFdByIoCtx(ioCtx);
+    auto & ioVecStruct = this->_ioVecMap[fd];
+    auto & ioVec = ioVecStruct.ctxs;
 
-                    ioVec.push_back(sockCtx);
-                }
-                else // 未存在此类型的IoCtx
-                {
-                    ioVec.push_back(sockCtx);
-                }
-            }
-            else // 未存在此socket
-            {
-                auto & ioVecStruct = this->_ioVecMap[sockFd];
-                auto & ioVec = ioVecStruct.ctxs;
-                ioVec.push_back(sockCtx);
-            }
-        }
-        break;
-    }
+    ioVec.push_back(ioCtx);
+
+    //switch ( ioCtx->type )
+    //{
+    //case ioTimer:
+    //    {
+    //        auto * timerCtx = dynamic_cast<IoTimerCtx *>(ioCtx);
+    //        auto timerFd = _GetFdByIoCtx(timerCtx);
+    //        auto itVecStruct = this->_ioVecMap.find(timerFd);
+    //        if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此timer
+    //        {
+    //            auto & ioVecStruct = itVecStruct->second;
+    //            auto & ioVec = ioVecStruct.ctxs;
+    //            // 一个定时器只会绑定一个IoTimerCtx，因此判断是否存在
+    //            auto it = std::find( ioVec.begin(), ioVec.end(), ioCtx );
+    //            if ( it != ioVec.end() ) // 已存在此IoCtx
+    //            {
+    //                //auto * existingTimerCtx = dynamic_cast<IoTimerCtx *>(*it);
+    //                //auto timer = existingTimerCtx->timer;
+    //                //if ( timer->stop() )
+    //                //{
+    //                //    existingTimerCtx->decRef();
+    //                //    // 删除已释放的`IoTimerCtx`
+    //                //    ioVec.erase(it);
+    //                //}
+    //            }
+    //            else
+    //            {
+    //                ioVec.push_back(timerCtx);
+    //            }
+    //        }
+    //        else // 未存在此timer
+    //        {
+    //            auto & ioVecStruct = this->_ioVecMap[timerFd];
+    //            auto & ioVec = ioVecStruct.ctxs;
+    //            ioVec.push_back(timerCtx);
+    //        }
+    //    }
+    //    break;
+    //default:
+    //    {
+    //        auto * sockCtx = dynamic_cast<IoSocketCtx *>(ioCtx);
+    //        auto sockFd = _GetFdByIoCtx(sockCtx);
+    //        auto itVecStruct = this->_ioVecMap.find(sockFd);
+    //        if ( itVecStruct != this->_ioVecMap.end() ) // 已存在此socket
+    //        {
+    //            auto & ioVecStruct = itVecStruct->second;
+    //            auto & ioVec = ioVecStruct.ctxs;
+    //            auto it = std::find_if( ioVec.begin(), ioVec.end(), [ioCtx] ( IoCtx * e ) { return e->type == ioCtx->type; } );
+    //            if ( it != ioVec.end() ) // 已存在此类型的IoCtx
+    //            {
+    //                auto * existingCtx = dynamic_cast<IoSocketCtx *>(*it);
+    //                if ( existingCtx->timerCtx ) // 如果有超时IO
+    //                {
+    //                    auto timerFd = _GetFdByIoCtx(existingCtx->timerCtx);
+    //                    auto timer = existingCtx->timerCtx->timer;
+    //                    existingCtx->timerCtx->assocCtx = nullptr; // 解除关联
+    //                    if ( timer->stop() )
+    //                    {
+    //                        existingCtx->timerCtx->decRef();
+    //                        // 删除关联的超时timer
+    //                        this->_ioVecMap.erase(timerFd);
+    //                    }
+    //                    existingCtx->timerCtx = nullptr; // 解除关联
+    //                }
+    //                existingCtx->decRef(); // 释放已存在的IoCtx
+    //                ioVec.erase(it);
+    //
+    //                ioVec.push_back(sockCtx);
+    //            }
+    //            else // 未存在此类型的IoCtx
+    //            {
+    //                ioVec.push_back(sockCtx);
+    //            }
+    //        }
+    //        else // 未存在此socket
+    //        {
+    //            auto & ioVecStruct = this->_ioVecMap[sockFd];
+    //            auto & ioVec = ioVecStruct.ctxs;
+    //            ioVec.push_back(sockCtx);
+    //        }
+    //    }
+    //    break;
+    //}
 }
 
 // class IoServiceThread ----------------------------------------------------------------------
@@ -1484,6 +1592,8 @@ void IoServiceThread::timerTrigger( io::IoTimerCtx * timerCtx )
 #if defined(OS_WIN)
     winux::uint64 cnt = 1;
     myTimerCtx->_sockSignal.sendTo( eiennet::ip::EndPoint( "127.0.0.1", myTimerCtx->_portSockSignal ), &cnt, sizeof(cnt) );
+#else
+
 #endif
 }
 
@@ -1518,6 +1628,21 @@ int IoService::run()
     return 0;
 }
 
+bool IoAcceptCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
+}
+
 void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux::uint64 timeoutMs, IoAcceptCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
 {
     this->associate( sock, th );
@@ -1530,19 +1655,28 @@ void IoService::postAccept( SocketSharedPtr sock, IoAcceptCtx::OkFn cbOk, winux:
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoConnectCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    this->sock->connect( *this->ep.get() );
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
 }
 
 void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep, IoConnectCtx::OkFn cbOk, winux::uint64 timeoutMs, IoConnectCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
@@ -1560,21 +1694,26 @@ void IoService::postConnect( SocketSharedPtr sock, eiennet::EndPoint const & ep,
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    sock->connect(ep);
-
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoRecvCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
 }
 
 void IoService::postRecv( SocketSharedPtr sock, bool discard, size_t targetSize, IoRecvCtx::OkFn cbOk, IoRecvCtx::FailFn cbFail, winux::uint64 timeoutMs, IoRecvCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
@@ -1592,19 +1731,26 @@ void IoService::postRecv( SocketSharedPtr sock, bool discard, size_t targetSize,
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoSendCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
 }
 
 void IoService::postSend( SocketSharedPtr sock, winux::Buffer && data, IoSendCtx::OkFn cbOk, IoSendCtx::FailFn cbFail, winux::uint64 timeoutMs, IoSendCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
@@ -1621,19 +1767,26 @@ void IoService::postSend( SocketSharedPtr sock, winux::Buffer && data, IoSendCtx
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoRecvFromCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
 }
 
 void IoService::postRecvFrom( SocketSharedPtr sock, bool discard, size_t targetSize, IoRecvFromCtx::OkFn cbOk, IoRecvFromCtx::FailFn cbFail, winux::uint64 timeoutMs, IoRecvFromCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
@@ -1651,19 +1804,26 @@ void IoService::postRecvFrom( SocketSharedPtr sock, bool discard, size_t targetS
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoSendToCtx::startup()
+{
+    IoEventsData & ioEvents = this->sock->getThread() ? this->sock->getThread<IoServiceThread>()->_ioEvents : this->sock->getService<IoService>()->_ioEvents;
+
+    // 超时处理
+    if ( this->timeoutMs != -1 )
+    {
+        eiennet::async::Timer::New( this->sock->getService() )->waitAsyncEx( this->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
+            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
+        }, this, this->sock->getThread() );
+    }
+
+    return true;
 }
 
 void IoService::postSendTo( SocketSharedPtr sock, eiennet::EndPoint const & ep, winux::Buffer && data, IoSendToCtx::OkFn cbOk, IoSendToCtx::FailFn cbFail, winux::uint64 timeoutMs, IoSendToCtx::TimeoutFn cbTimeout, io::IoServiceThread * th )
@@ -1681,19 +1841,17 @@ void IoService::postSendTo( SocketSharedPtr sock, eiennet::EndPoint const & ep, 
 
     IoEventsData & ioEvents = sock->getThread() ? sock->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
 
-    // 超时处理
-    if ( ctx->timeoutMs != -1 )
-    {
-        eiennet::async::Timer::New(this)->waitAsyncEx( ctx->timeoutMs, false, [&ioEvents] ( TimerSharedPtr timer, io::IoTimerCtx * timerCtx ) {
-            _IoSocketCtxTimeoutCallback( timer, timerCtx, ioEvents );
-        }, ctx, sock->getThread() );
-    }
-
     // 投递 IO
     ioEvents.prePost(ctx);
 
     // 唤醒更新
     ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
+}
+
+bool IoTimerCtx::startup()
+{
+    this->timer->set( this->timeoutMs, this->periodic );
+    return true;
 }
 
 void IoService::postTimer( TimerSharedPtr timer, winux::uint64 timeoutMs, bool periodic, IoTimerCtx::OkFn cbOk, IoSocketCtx * assocCtx, io::IoServiceThread * th )
@@ -1734,16 +1892,12 @@ void IoService::postTimer( TimerSharedPtr timer, winux::uint64 timeoutMs, bool p
     }
 
     IoEventsData & ioEvents = timer->getThread() ? timer->getThread<IoServiceThread>()->_ioEvents : this->_ioEvents;
+
     // 投递 IO
     ioEvents.prePost(timerCtx);
 
-    timer->set( timeoutMs, periodic );
-
     // 如果有关联的IoSocketCtx就不必唤醒更新，因为IoSocketCtx投递时会唤醒
-    if ( !assocCtx )
-    {
-        ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
-    }
+    if ( !assocCtx ) ioEvents.wakeUpTrigger(IoEventsData::wutWantUpdate);
 }
 
 void IoService::timerTrigger( io::IoTimerCtx * timerCtx )

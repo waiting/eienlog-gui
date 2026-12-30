@@ -105,6 +105,14 @@ public:
         return true;
     }
 
+    /** \brief 实际开启这个IoCtx
+     *
+     *  IOCP里为实际投递；select里ioConnect为实际connect()；ioTimer为实际timer.set() */
+    virtual bool startup()
+    {
+        return false;
+    }
+
 private:
     std::atomic<long> _uses; // 引用计数
 };

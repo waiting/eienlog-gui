@@ -14,13 +14,6 @@ namespace iocp
     struct IoRecvFromCtx;
     struct IoSendToCtx;
     struct IoTimerCtx;
-    EIENNET_FUNC_DECL(bool) _PostAccept( IoService * serv, IoAcceptCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostConnect( IoService * serv, IoConnectCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostRecv( IoService * serv, IoRecvCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostSend( IoService * serv, IoSendCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostSendTo( IoService * serv, IoSendToCtx * ctx );
-    EIENNET_FUNC_DECL(bool) _PostTimer( IoService * serv, IoTimerCtx * ctx );
 }
 /** \brief IOCP封装 */
 class EIENNET_DLL Iocp
@@ -43,8 +36,9 @@ public:
 
 private:
     winux::PlainMembers< struct Iocp_Data, sizeof(HANDLE) * 5 > _self;
-    friend bool iocp::_PostAccept( iocp::IoService * serv, iocp::IoAcceptCtx * ctx );
-    friend bool iocp::_PostConnect( iocp::IoService * serv, iocp::IoConnectCtx * ctx );
+
+    friend struct iocp::IoAcceptCtx;
+    friend struct iocp::IoConnectCtx;
     friend class iocp::IoService;
 
     DISABLE_OBJECT_COPY(Iocp)
@@ -57,12 +51,6 @@ namespace iocp
 struct IoCtx : virtual io::IoCtx
 {
     OVERLAPPED ol;
-
-    // 实际投递到系统
-    virtual bool post()
-    {
-        return false;
-    }
 
 protected:
     IoCtx()
@@ -95,11 +83,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostAccept( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoAcceptCtx() : localAddrLen(0), remoteAddrLen(0) { }
@@ -128,11 +112,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostConnect( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoConnectCtx() { }
@@ -160,11 +140,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostRecv( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoRecvCtx()
@@ -195,11 +171,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostSend( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoSendCtx()
@@ -230,11 +202,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostRecvFrom( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoRecvFromCtx()
@@ -265,11 +233,7 @@ public:
         return false;
     }
 
-    bool post() override
-    {
-        auto * serv = this->sock->getService<io::iocp::IoService>();
-        return _PostSendTo( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoSendToCtx()
@@ -297,11 +261,7 @@ struct IoTimerCtx : IoCtx, io::IoTimerCtx, winux::EnableStaticNew<IoTimerCtx>
         return io::IoTimerCtx::cancel(cancelType);
     }
 
-    bool post() override
-    {
-        auto * serv = this->timer->getService<io::iocp::IoService>();
-        return _PostTimer( serv, this );
-    }
+    EIENNET_DLL bool startup() override;
 
 protected:
     IoTimerCtx()
@@ -387,8 +347,9 @@ private:
     size_t _timerIoCount; // 定时器IO数
 
     friend void _IocpWorkerFunc( IoService * serv, IoServiceThread * thread, IoEventsData & ioEvents, bool * stop );
-    friend bool _PostAccept( IoService * serv, IoAcceptCtx * ctx );
-    friend bool _PostConnect( IoService * serv, IoConnectCtx * ctx );
+
+    friend struct IoAcceptCtx;
+    friend struct IoConnectCtx;
     friend class IoService;
     friend class IoServiceThread;
 };
@@ -415,13 +376,13 @@ private:
     IoService * _serv;
     bool _stop;
 
-    friend bool _PostAccept( IoService * serv, IoAcceptCtx * ctx );
-    friend bool _PostConnect( IoService * serv, IoConnectCtx * ctx );
-    friend bool _PostRecv( IoService * serv, IoRecvCtx * ctx );
-    friend bool _PostSend( IoService * serv, IoSendCtx * ctx );
-    friend bool _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx );
-    friend bool _PostSendTo( IoService * serv, IoSendToCtx * ctx );
-    friend bool _PostTimer( IoService * serv, IoTimerCtx * ctx );
+    friend struct IoAcceptCtx;
+    friend struct IoConnectCtx;
+    friend struct IoRecvCtx;
+    friend struct IoSendCtx;
+    friend struct IoRecvFromCtx;
+    friend struct IoSendToCtx;
+    friend struct IoTimerCtx;
     friend class IoService;
 
     DISABLE_OBJECT_COPY(IoServiceThread)
@@ -519,13 +480,13 @@ private:
     IoEventsData _ioEvents;
     bool _stop;
 
-    friend bool _PostAccept( IoService * serv, IoAcceptCtx * ctx );
-    friend bool _PostConnect( IoService * serv, IoConnectCtx * ctx );
-    friend bool _PostRecv( IoService * serv, IoRecvCtx * ctx );
-    friend bool _PostSend( IoService * serv, IoSendCtx * ctx );
-    friend bool _PostRecvFrom( IoService * serv, IoRecvFromCtx * ctx );
-    friend bool _PostSendTo( IoService * serv, IoSendToCtx * ctx );
-    friend bool _PostTimer( IoService * serv, IoTimerCtx * ctx );
+    friend struct IoAcceptCtx;
+    friend struct IoConnectCtx;
+    friend struct IoRecvCtx;
+    friend struct IoSendCtx;
+    friend struct IoRecvFromCtx;
+    friend struct IoSendToCtx;
+    friend struct IoTimerCtx;
 
     DISABLE_OBJECT_COPY(IoService)
 };
