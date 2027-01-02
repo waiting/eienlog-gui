@@ -339,7 +339,7 @@ void IoEventsData::_handleIoCtxsPost()
                             ioCtx->state = stateNormal; // 投递前状态改为正常状态
                             this->post(ioCtx);
                             ioVecStruct.events |= Poll::PollIn;
-                            this->_poll.mod( timerFd, ioVecStruct.events );
+                            this->_poll.add( timerFd, ioVecStruct.events );
 
                             this->_timerIoCount++;
                         }
@@ -640,28 +640,47 @@ void IoEventsData::_handleIoCtxsCallback( int rc )
                             uint64_t cnt = 0;
                             read( timer->get(), &cnt, sizeof(uint64_t) );
                         #endif
-
-                            if ( timerCtx->cbOk )
-                            {
-                                timerCtx->cbOk( timer, timerCtx );
-                            }
-
+                            bool isCurrent;
                             {
                                 winux::ScopeGuard guard( timer->getMutex() );
-                                if ( timerCtx->periodic == false ) // 非周期
+                                isCurrent = timer->_timerCtx == timerCtx;
+                            }
+
+                            if ( isCurrent )
+                            {
+                                if ( timerCtx->cbOk )
                                 {
+                                    timerCtx->cbOk( timer, timerCtx );
+                                }
+
+                                {
+                                    winux::ScopeGuard guard( timer->getMutex() );
+                                    if ( timer->_timerCtx == timerCtx )
                                     {
-                                        winux::ScopeUnguard unguard( timer->getMutex() );
-                                        timer->unset();
-                                        // 已处理，完成这个请求
+                                        if ( timerCtx->periodic == false ) // 非周期
+                                        {
+                                            {
+                                                winux::ScopeUnguard unguard( timer->getMutex() );
+                                                timer->unset();
+                                                // 已处理，完成这个请求
+                                                timerCtx->changeState(stateFinish);
+                                            }
+                                            timer->_timerCtx = nullptr;
+                                        }
+                                        else
+                                        {
+                                            timer->_posted = false;
+                                        }
+                                    }
+                                    else
+                                    {
                                         timerCtx->changeState(stateFinish);
                                     }
-                                    timer->_timerCtx = nullptr;
                                 }
-                                else
-                                {
-                                    timer->_posted = false;
-                                }
+                            }
+                            else
+                            {
+                                timerCtx->changeState(stateFinish);
                             }
 
                             goto EXIT_POLLIN_IOCTX_LOOP;
@@ -1348,7 +1367,6 @@ int IoService::run()
     this->_group.startup();
     _PollWorkerFunc( this, nullptr, this->_ioEvents, &this->_stop );
     this->_group.wait();
-
     return 0;
 }
 

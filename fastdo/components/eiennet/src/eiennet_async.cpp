@@ -128,7 +128,7 @@ void Timer::set( winux::uint64 timeoutMs, bool periodic )
             LARGE_INTEGER li;
             FILETIME ft;
         } dueTime;
-        dueTime.li.QuadPart = timeoutMs ? -( (winux::int64)timeoutMs * 10000 ) : -1;
+        dueTime.li.QuadPart = timeoutMs ? -( (winux::int64)timeoutMs * 10000 ) : -10000;
         SetThreadpoolTimer( _self->_pTpTimer, &dueTime.ft, (DWORD)( periodic ? ( timeoutMs ? timeoutMs : 1 ) : 0 ), 0 );
     }
 #else
@@ -136,11 +136,11 @@ void Timer::set( winux::uint64 timeoutMs, bool periodic )
     {
         itimerspec tm = { { 0, 0 }, { 0, 0 } };
         tm.it_value.tv_sec = timeoutMs / 1000;
-        tm.it_value.tv_nsec = ( timeoutMs % 1000 ) * 1000000;
+        tm.it_value.tv_nsec = timeoutMs ? ( timeoutMs % 1000 ) * 1000000 : 1000000;
         if ( periodic )
         {
             tm.it_interval.tv_sec = timeoutMs / 1000;
-            tm.it_interval.tv_nsec = ( timeoutMs % 1000 ) * 1000000;
+            tm.it_interval.tv_nsec = timeoutMs ? ( timeoutMs % 1000 ) * 1000000 : 1000000;
         }
         timerfd_settime( _self->_timerFd, 0, &tm, nullptr );
     }
